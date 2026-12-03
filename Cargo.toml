@@ -11,4 +11,4 @@ futures = "0.3.34"
 futures-util = "0.3.34"
 tokio = { version = "1.54.1", features = [ "full" ] }
 tokio-modbus = { version = "0.17.0", features=["tcp", "tcp-server"] }
-sunspec-models = "0.7.0"
+sunspec-models = "0.7.1"
