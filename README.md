@@ -28,8 +28,8 @@ Os modelos são disponibilizados nesta ordem:
 | --- | --- |
 | 40000 | Assinatura SunSpec (`0x5375`, `0x6e53`) |
 | 40002 | Modelo 1: informações do dispositivo |
-| 40070 | Modelo 213: medições |
-| 40196 | Modelo 160: dois blocos, com `DCA` inicial de 125 e 130 |
+| 40070 | Modelo 160: dois blocos, com `DCA` inicial de 125 e 130 |
+| 40120 | Modelo 213: medições |
 | 40246 | Marcador de fim (`0xffff`, `0x0000`) |
 
 O ponto `A` do modelo 213 começa em `8.5` e aumenta `0.1` a cada segundo,
