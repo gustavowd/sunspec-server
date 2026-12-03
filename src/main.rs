@@ -35,8 +35,14 @@ impl Sunspec {
             ..Default::default()
         };
         let mut model160 = Model160::default();
-        model160.blocks.push(Model160Block { dca: 125, ..Default::default() });
-        model160.blocks.push(Model160Block { dca: 130, ..Default::default() });
+        model160.blocks.push(Model160Block {
+            dca: 125,
+            ..Default::default()
+        });
+        model160.blocks.push(Model160Block {
+            dca: 130,
+            ..Default::default()
+        });
         let device = Models {
             models: vec![common.into(), meter.into(), model160.into()],
         };
@@ -54,28 +60,28 @@ impl Service {
         Self { models: data }
     }
 
-    fn lock_models(&self) -> Result<MutexGuard<'_, Sunspec>, Exception> {
+    fn lock_models(&self) -> Result<MutexGuard<'_, Sunspec>, ExceptionCode> {
         self.models.lock().map_err(|error| {
             drop(error);
             eprintln!("SunSpec model mutex is poisoned");
-            Exception::ServerDeviceFailure
+            ExceptionCode::ServerDeviceFailure
         })
     }
 }
 
 impl tokio_modbus::server::Service for Service {
-    type Request = SlaveRequest;
+    type Request = SlaveRequest<'static>;
     type Response = Response;
-    type Error = std::io::Error;
-    type Future = future::Ready<Result<Self::Response, Self::Error>>;
+    type Exception = ExceptionCode;
+    type Future = future::Ready<Result<Self::Response, Self::Exception>>;
 
     fn call(&self, req: Self::Request) -> Self::Future {
         println!("Responding request of unit id: {}", req.slave);
-        let response = (|| -> Result<Response, Exception> {
+        let response = (|| -> Result<Response, ExceptionCode> {
             match &req.request {
                 Request::ReadHoldingRegisters(addr, cnt) => {
                     if !(1..=125).contains(cnt) {
-                        return Err(Exception::IllegalDataValue);
+                        return Err(ExceptionCode::IllegalDataValue);
                     }
                     let result = {
                         let models = self.lock_models()?;
@@ -87,7 +93,7 @@ impl tokio_modbus::server::Service for Service {
                 }
                 Request::WriteMultipleRegisters(addr, regs) => {
                     if !(1..=123).contains(&regs.len()) {
-                        return Err(Exception::IllegalDataValue);
+                        return Err(ExceptionCode::IllegalDataValue);
                     }
                     let result = {
                         let mut models = self.lock_models()?;
@@ -101,13 +107,10 @@ impl tokio_modbus::server::Service for Service {
                     );
                     Ok(Response::WriteMultipleRegisters(*addr, regs.len() as u16))
                 }
-                _ => Err(Exception::IllegalFunction),
+                _ => Err(ExceptionCode::IllegalFunction),
             }
         })();
-        future::ready(match response {
-            Ok(response) => Ok(response),
-            Err(error) => error_response(&req.request, error),
-        })
+        future::ready(response)
     }
 }
 
@@ -161,56 +164,21 @@ async fn simulate_current(data: Arc<Mutex<Sunspec>>) -> anyhow::Result<()> {
         //if meter.a == 10.0 {
         if meter.a >= 10.0 && meter.a < 10.1 {
             meter.va = 0.5;
-        }else if meter.a > 10.0 {
+        } else if meter.a > 10.0 {
             meter.va += 0.5;
         }
     }
 }
 
-fn error_response(req: &Request, exc: Exception) -> std::io::Result<Response> {
-    Ok(Response::Custom(
-        req2functioncode(req) | 0x80,
-        vec![exc as u8],
-    ))
-}
-
-fn req2functioncode(req: &Request) -> u8 {
-    match *req {
-        Request::ReadCoils(_, _) => 0x01,
-        Request::ReadDiscreteInputs(_, _) => 0x02,
-        Request::WriteSingleCoil(_, _) => 0x05,
-        Request::WriteMultipleCoils(_, _) => 0x0F,
-        Request::ReadInputRegisters(_, _) => 0x04,
-        Request::ReadHoldingRegisters(_, _) => 0x03,
-        Request::WriteSingleRegister(_, _) => 0x06,
-        Request::WriteMultipleRegisters(_, _) => 0x10,
-        Request::ReadWriteMultipleRegisters(_, _, _, _) => 0x17,
-        Request::Custom(code, _) => code,
-        _ => 0x00,
-    }
-}
-
-#[repr(u8)]
-#[allow(unused)]
-enum Exception {
-    IllegalFunction = 0x01,
-    IllegalDataAddress = 0x02,
-    IllegalDataValue = 0x03,
-    ServerDeviceFailure = 0x04,
-    Acknowledge = 0x05,
-    ServerDeviceBusy = 0x06,
-    MemoryParityError = 0x08,
-    GatewayPathUnavailable = 0x0A,
-    GatewayTargetDevice = 0x0B,
-}
-
-fn model_error(error: ModelError) -> Exception {
+fn model_error(error: ModelError) -> ExceptionCode {
     match error {
-        ModelError::InvalidAddress | ModelError::ReadOnlyPoint(_) => Exception::IllegalDataAddress,
-        ModelError::PartialPoint | ModelError::InvalidString(_) => Exception::IllegalDataValue,
+        ModelError::InvalidAddress | ModelError::ReadOnlyPoint(_) => {
+            ExceptionCode::IllegalDataAddress
+        }
+        ModelError::PartialPoint | ModelError::InvalidString(_) => ExceptionCode::IllegalDataValue,
         ModelError::LengthOverflow | ModelError::InvalidLayout(_) => {
             eprintln!("SunSpec model error: {error}");
-            Exception::ServerDeviceFailure
+            ExceptionCode::ServerDeviceFailure
         }
     }
 }
@@ -218,10 +186,12 @@ fn model_error(error: ModelError) -> Exception {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
     use tokio_modbus::server::Service as _;
 
-    fn call(service: &Service, request: Request) -> Response {
-        futures::executor::block_on(service.call(SlaveRequest { slave: 1, request })).unwrap()
+    fn call(service: &Service, request: Request<'static>) -> Result<Response, ExceptionCode> {
+        futures::executor::block_on(service.call(SlaveRequest { slave: 1, request }))
     }
 
     #[test]
@@ -238,8 +208,9 @@ mod tests {
         assert_eq!(&registers[..2], &[0x5375, 0x6E53]);
         assert_eq!(&registers[2..4], &[1, 66]);
         assert_eq!(&registers[70..72], &[213, 124]);
-        assert_eq!(&registers[196..], &[0xFFFF, 0]);
-        assert_eq!(registers.len(), 198);
+        assert_eq!(&registers[196..198], &[160, 48]);
+        assert_eq!(&registers[246..], &[0xFFFF, 0]);
+        assert_eq!(registers.len(), 248);
         assert_eq!(&registers[4..9], &[0x4d61, 0x6e75, 0x6661, 0x6374, 0x6f72]);
         assert_eq!(&registers[52..56], &[0x4142, 0x4344, 0x3132, 0x3334]);
         let hz = 60.05_f32.to_bits();
@@ -249,19 +220,19 @@ mod tests {
 
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40070, 4)),
-            Response::ReadHoldingRegisters(vec![213, 124, 0x4148, 0])
+            Ok(Response::ReadHoldingRegisters(vec![213, 124, 0x4108, 0]))
         );
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40072, 2)),
-            Response::ReadHoldingRegisters(vec![0x4148, 0])
+            Ok(Response::ReadHoldingRegisters(vec![0x4108, 0]))
         );
         assert_eq!(
-            call(&service, Request::ReadHoldingRegisters(40197, 2)),
-            Response::Custom(0x83, vec![0x02])
+            call(&service, Request::ReadHoldingRegisters(40247, 2)),
+            Err(ExceptionCode::IllegalDataAddress)
         );
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40072, 2)),
-            Response::ReadHoldingRegisters(vec![0x4148, 0])
+            Ok(Response::ReadHoldingRegisters(vec![0x4108, 0]))
         );
     }
 
@@ -282,9 +253,9 @@ mod tests {
                         }
                     };
                     let expected = if tick == 1 {
-                        12.5_f32 + 0.1
+                        8.5_f32 + 0.1
                     } else {
-                        12.5_f32 + 0.1 + 0.1
+                        8.5_f32 + 0.1 + 0.1
                     };
                     if current == expected {
                         assert!(start.elapsed() >= Duration::from_secs(tick));
@@ -297,11 +268,14 @@ mod tests {
         .await
         .expect("current should change once per second");
 
-        let current = (12.5_f32 + 0.1 + 0.1).to_bits();
+        let current = (8.5_f32 + 0.1 + 0.1).to_bits();
         let service = Service::new(Arc::clone(&data));
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40072, 2)),
-            Response::ReadHoldingRegisters(vec![(current >> 16) as u16, current as u16])
+            Ok(Response::ReadHoldingRegisters(vec![
+                (current >> 16) as u16,
+                current as u16
+            ]))
         );
         simulation.abort();
         assert!(simulation.await.unwrap_err().is_cancelled());
@@ -313,29 +287,38 @@ mod tests {
         assert_eq!(
             call(
                 &service,
-                Request::WriteMultipleRegisters(40068, vec![0x1234])
+                Request::WriteMultipleRegisters(40068, vec![0x1234].into())
             ),
-            Response::WriteMultipleRegisters(40068, 1)
+            Ok(Response::WriteMultipleRegisters(40068, 1))
         );
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40068, 1)),
-            Response::ReadHoldingRegisters(vec![0x1234])
+            Ok(Response::ReadHoldingRegisters(vec![0x1234]))
         );
         assert_eq!(
-            call(&service, Request::WriteMultipleRegisters(40004, vec![0])),
-            Response::Custom(0x90, vec![0x03])
+            call(
+                &service,
+                Request::WriteMultipleRegisters(40004, vec![0].into())
+            ),
+            Err(ExceptionCode::IllegalDataValue)
         );
         assert_eq!(
-            call(&service, Request::WriteMultipleRegisters(40068, vec![0, 0])),
-            Response::Custom(0x90, vec![0x02])
+            call(
+                &service,
+                Request::WriteMultipleRegisters(40068, vec![0, 0].into())
+            ),
+            Err(ExceptionCode::IllegalDataAddress)
         );
         assert_eq!(
-            call(&service, Request::WriteMultipleRegisters(40198, vec![0])),
-            Response::Custom(0x90, vec![0x02])
+            call(
+                &service,
+                Request::WriteMultipleRegisters(40248, vec![0].into())
+            ),
+            Err(ExceptionCode::IllegalDataAddress)
         );
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40068, 1)),
-            Response::ReadHoldingRegisters(vec![0x1234])
+            Ok(Response::ReadHoldingRegisters(vec![0x1234]))
         );
     }
 
@@ -345,12 +328,12 @@ mod tests {
 
         assert!(matches!(
             call(&service, Request::ReadHoldingRegisters(40000, 125)),
-            Response::ReadHoldingRegisters(registers) if registers.len() == 125
+            Ok(Response::ReadHoldingRegisters(registers)) if registers.len() == 125
         ));
         for count in [0, 126] {
             assert_eq!(
                 call(&service, Request::ReadHoldingRegisters(40000, count)),
-                Response::Custom(0x83, vec![0x03])
+                Err(ExceptionCode::IllegalDataValue)
             );
         }
 
@@ -358,17 +341,17 @@ mod tests {
             assert_eq!(
                 call(
                     &service,
-                    Request::WriteMultipleRegisters(40068, vec![0; count])
+                    Request::WriteMultipleRegisters(40068, vec![0; count].into())
                 ),
-                Response::Custom(0x90, vec![0x03])
+                Err(ExceptionCode::IllegalDataValue)
             );
         }
         assert_eq!(
             call(
                 &service,
-                Request::WriteMultipleRegisters(40198, vec![0; 123])
+                Request::WriteMultipleRegisters(40248, vec![0; 123].into())
             ),
-            Response::Custom(0x90, vec![0x02])
+            Err(ExceptionCode::IllegalDataAddress)
         );
     }
 
@@ -386,11 +369,75 @@ mod tests {
 
         assert_eq!(
             call(&service, Request::ReadHoldingRegisters(40000, 1)),
-            Response::Custom(0x83, vec![0x04])
+            Err(ExceptionCode::ServerDeviceFailure)
         );
         assert_eq!(
-            call(&service, Request::WriteMultipleRegisters(40068, vec![1])),
-            Response::Custom(0x90, vec![0x04])
+            call(
+                &service,
+                Request::WriteMultipleRegisters(40068, vec![1].into())
+            ),
+            Err(ExceptionCode::ServerDeviceFailure)
         );
+    }
+
+    #[tokio::test]
+    async fn tcp_server_encodes_successes_and_exceptions() {
+        async fn exchange(stream: &mut TcpStream, pdu: &[u8]) -> Vec<u8> {
+            let length = u16::try_from(pdu.len() + 1).unwrap();
+            let mut request = vec![0, 1, 0, 0];
+            request.extend(length.to_be_bytes());
+            request.push(1);
+            request.extend(pdu);
+            stream.write_all(&request).await.unwrap();
+
+            let mut header = [0; 7];
+            stream.read_exact(&mut header).await.unwrap();
+            assert_eq!(&header[..4], &[0, 1, 0, 0]);
+            assert_eq!(header[6], 1);
+            let length = u16::from_be_bytes([header[4], header[5]]);
+            let mut response = vec![0; usize::from(length - 1)];
+            stream.read_exact(&mut response).await.unwrap();
+            response
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let data = Arc::new(Mutex::new(Sunspec::new()));
+        let server = tokio::spawn(async move {
+            let server = Server::new(listener);
+            let new_service = |_addr| Ok(Some(Service::new(Arc::clone(&data))));
+            let on_connected =
+                |stream, addr| async move { accept_tcp_connection(stream, addr, new_service) };
+            server.serve(&on_connected, |err| eprintln!("{err}")).await
+        });
+
+        time::timeout(Duration::from_secs(5), async {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            assert_eq!(
+                exchange(&mut stream, &[0x03, 0x9c, 0x40, 0, 2]).await,
+                &[0x03, 4, 0x53, 0x75, 0x6e, 0x53]
+            );
+            assert_eq!(
+                exchange(&mut stream, &[0x10, 0x9c, 0x84, 0, 1, 2, 0x12, 0x34]).await,
+                &[0x10, 0x9c, 0x84, 0, 1]
+            );
+            assert_eq!(
+                exchange(&mut stream, &[0x03, 0x9c, 0x84, 0, 1]).await,
+                &[0x03, 2, 0x12, 0x34]
+            );
+            assert_eq!(
+                exchange(&mut stream, &[0x03, 0x9c, 0x40, 0, 126]).await,
+                &[0x83, 0x03]
+            );
+            assert_eq!(
+                exchange(&mut stream, &[0x16, 0x9c, 0x84, 0, 0, 0, 0]).await,
+                &[0x96, 0x01]
+            );
+        })
+        .await
+        .expect("Modbus TCP exchange timed out");
+
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 }

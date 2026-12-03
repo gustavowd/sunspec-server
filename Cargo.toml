@@ -6,9 +6,9 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-anyhow = "1.0.69"
-futures = "0.3.26"
-futures-util = "0.3.26"
-tokio = { version = "1.25.0", features = [ "full" ] }
-tokio-modbus = {git = "https://github.com/slowtec/tokio-modbus.git", features=["tcp", "tcp-server"]}
+anyhow = "1.0.105"
+futures = "0.3.34"
+futures-util = "0.3.34"
+tokio = { version = "1.54.1", features = [ "full" ] }
+tokio-modbus = { version = "0.17.0", features=["tcp", "tcp-server"] }
 sunspec-models = "0.7.0"

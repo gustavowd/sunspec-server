@@ -6,8 +6,7 @@ modelos simulados em memória usando a biblioteca `sunspec-models`.
 ## Requisitos
 
 - Rust e Cargo compatíveis com as dependências do projeto.
-- Acesso à internet para obter as dependências do crates.io e do repositório Git
-  do `tokio-modbus`.
+- Acesso à internet para obter as dependências do crates.io.
 
 ## Executar
 
