@@ -1,0 +1,14 @@
+[package]
+name = "sunspec-server"
+version = "0.1.0"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+anyhow = "1.0.69"
+futures = "0.3.26"
+futures-util = "0.3.26"
+tokio = { version = "1.25.0", features = [ "full" ] }
+tokio-modbus = {git = "https://github.com/slowtec/tokio-modbus.git", features=["tcp", "tcp-server"]}
+sunspec-models = "0.7.0"
